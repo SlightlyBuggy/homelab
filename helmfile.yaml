@@ -1,3 +1,9 @@
+repositories:
+  - name: prometheus-community
+    url: https://prometheus-community.github.io/helm-charts
+  - name: grafana
+    url: https://grafana.github.io/helm-charts
+
 releases:
   - name: rain-barrel-automation
     chart: ../rain-barrel-automation-helm
@@ -10,3 +16,30 @@ releases:
     namespace: default
     values:
       - values/hunter-portfolio.yaml
+
+  # On a fresh cluster, CRDs must be seeded before helmfile apply will work,
+  # because the diff step validates against the live API and fails if CRD kinds
+  # (Alertmanager, Prometheus, ServiceMonitor, etc.) don't exist yet.
+  # First-time setup:
+  #   helmfile -l name=prometheus-operator-crds sync
+  #   helmfile apply   # works from here on, including future re-runs
+  - name: prometheus-operator-crds
+    chart: prometheus-community/prometheus-operator-crds
+    namespace: monitoring
+    createNamespace: true
+
+  - name: kube-prometheus-stack
+    chart: prometheus-community/kube-prometheus-stack
+    namespace: monitoring
+    needs:
+      - monitoring/prometheus-operator-crds
+    values:
+      - values/kube-prometheus-stack.yaml
+
+  - name: loki-stack
+    chart: grafana/loki-stack
+    namespace: monitoring
+    needs:
+      - monitoring/prometheus-operator-crds
+    values:
+      - values/loki-stack.yaml

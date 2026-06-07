@@ -1,0 +1,7 @@
+loki:
+  isDefault: false
+  service:
+    type: ClusterIP
+
+promtail:
+  enabled: true

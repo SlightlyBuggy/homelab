@@ -1,0 +1,39 @@
+grafana:
+  sidecar:
+    datasources:
+      env:
+        HEALTHZ_PORT: "9003"
+    dashboards:
+      env:
+        HEALTHZ_PORT: "9004"
+  ingress:
+    enabled: true
+    ingressClassName: traefik
+    annotations:
+      traefik.ingress.kubernetes.io/router.middlewares: monitoring-grafana-basicauth@kubernetescrd
+    hosts:
+      - hunterandmarykate.org
+    path: /grafana
+    pathType: Prefix
+  persistence:
+    enabled: true
+    storageClassName: local-path
+    size: 1Gi
+  grafana.ini:
+    server:
+      root_url: "%(protocol)s://%(domain)s/grafana"
+      serve_from_sub_path: true
+    auth.basic:
+      brute_force_login_protection: false
+
+# Keep Prometheus and Alertmanager internal — no ingress, no external exposure
+prometheus:
+  service:
+    type: ClusterIP
+  prometheusSpec:
+    # Pick up ServiceMonitors from all namespaces, not just this release's
+    serviceMonitorSelectorNilUsesHelmValues: false
+
+alertmanager:
+  service:
+    type: ClusterIP

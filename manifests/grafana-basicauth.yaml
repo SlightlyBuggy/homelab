@@ -1,0 +1,9 @@
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: grafana-basicauth
+  namespace: monitoring
+spec:
+  basicAuth:
+    secret: grafana-basicauth-secret
+    removeHeader: true # need to remove the header, otherwise the creds from this basicauth step will be forwarded to grafana, and the check will fail if the creds are different
