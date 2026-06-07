@@ -1,0 +1,154 @@
+# homelab
+
+k3s home cluster running on-prem. Traefik (built into k3s) handles ingress, MetalLB provides a stable internal LoadBalancer IP, and Cloudflare handles external DNS with a dynamic-IP updater.
+
+---
+
+## Architecture
+
+```
+Internet → Cloudflare DNS → home router → 192.168.0.128 (MetalLB/Traefik)
+                                              │
+                              ┌───────────────┼───────────────┐
+                              │               │               │
+                         /hunter        /grafana       /rain-barrel
+                     (portfolio)       (Grafana)    (rain barrel app)
+```
+
+| Component | Role |
+|---|---|
+| k3s | Kubernetes distribution (includes Traefik + local-path provisioner) |
+| MetalLB | Assigns `192.168.0.128` to the Traefik LoadBalancer Service |
+| Traefik | Ingress controller — routes by host + path |
+| kube-prometheus-stack | Prometheus + Grafana + Alertmanager + exporters |
+| loki-stack | Loki + Promtail — log aggregation, queryable in Grafana |
+| cloudflare-ddns | CronJob that keeps the Cloudflare A record pointing at the home IP |
+
+---
+
+## Router setup (one-time, manual)
+
+### 1. Reserve the MetalLB IP
+
+`192.168.0.128` is the static IP MetalLB assigns to the Traefik LoadBalancer. Make sure your router's DHCP range **does not include** `192.168.0.128` — either shrink the pool or add a static reservation. If the router hands out `.128` to a device, Traefik becomes unreachable.
+
+The full MetalLB address pool is `192.168.0.128/26` (`.128`–`.191`). The entire range should be outside DHCP.
+
+### 2. Port forward to the MetalLB IP
+
+Forward **both** ports to `192.168.0.128`:
+
+| External port | Internal port | Protocol |
+|---|---|---|
+| 80 | 80 | TCP |
+| 443 | 443 | TCP |
+
+---
+
+## Cloudflare DDNS (one-time, manual)
+
+The `cloudflare-ddns` Helm chart lives in the `personalSite` repo at `helm/cloudflare-ddns/`. It runs a CronJob every 5 minutes that fetches the home IP and updates the Cloudflare A record if it changed.
+
+### Prerequisites
+- **Zone ID**: Cloudflare dashboard → `hunterandmarykate.org` → Overview → bottom-right "Zone ID"
+- **API Token**: Cloudflare dashboard → My Profile → API Tokens → Create Token → "Edit zone DNS" template, scoped to `hunterandmarykate.org`
+
+### Deploy
+```bash
+helm install cloudflare-ddns ./helm/cloudflare-ddns \
+  --set cloudflare.apiToken=<your-token> \
+  --set cloudflare.zoneId=<your-zone-id>
+```
+
+### Verify
+```bash
+kubectl create job ddns-test --from=cronjob/cloudflare-ddns-cloudflare-ddns
+kubectl logs -l job-name=ddns-test -f
+```
+
+---
+
+## Deploying the stack
+
+### 1. Apply manifests
+
+The manifests directory contains resources that live outside of helmfile (MetalLB pool, Traefik config, Grafana BasicAuth middleware). Apply them first:
+
+```bash
+kubectl apply -f manifests/
+```
+
+> **Note:** `manifests/grafana-basicauth.yaml` only contains the Traefik Middleware definition. The Secret it references (`grafana-basicauth-secret`) must be created separately — see the Grafana BasicAuth section below.
+
+### 2. Seed the prometheus-operator CRDs (first-time only)
+
+`helmfile apply` runs a diff against the live cluster API before applying anything. On a fresh cluster the Prometheus Operator CRDs (`Alertmanager`, `Prometheus`, `ServiceMonitor`, etc.) don't exist yet, so the diff step fails. Seed them first:
+
+```bash
+helmfile -l name=prometheus-operator-crds sync
+```
+
+After this one-time step, regular `helmfile apply` works for all future deploys.
+
+### 3. Deploy everything
+
+```bash
+helmfile apply
+```
+
+---
+
+## Grafana BasicAuth secret (manual, out of band)
+
+The `grafana-basicauth-secret` Secret is **not managed in the manifests** — if it were, a `kubectl apply` would overwrite it with an empty/placeholder value and break the route. Create it once manually:
+
+```bash
+HASH=$(openssl passwd -apr1)   # prompts for password
+kubectl --namespace monitoring create secret generic grafana-basicauth-secret \
+  --from-literal="users=admin:$HASH"
+```
+
+### Changing the BasicAuth password
+```bash
+HASH=$(openssl passwd -apr1)
+kubectl --namespace monitoring patch secret grafana-basicauth-secret \
+  --type='json' \
+  -p="[{\"op\":\"replace\",\"path\":\"/stringData\",\"value\":{\"users\":\"admin:$HASH\"}}]"
+```
+
+> **Why `removeHeader: true` on the middleware?**
+> Traefik's BasicAuth middleware forwards the `Authorization: Basic` header to the upstream service unless told not to. Grafana sees that header and tries to authenticate the user against it — using the BasicAuth password, not the Grafana password. This causes the Grafana login form to silently fail with 401. `removeHeader: true` strips the header after Traefik validates it so Grafana never sees it.
+
+---
+
+## Grafana
+
+URL: `http://hunterandmarykate.org/grafana`
+
+Login is two-step:
+1. **Browser BasicAuth popup** — credentials from `grafana-basicauth-secret` (see above)
+2. **Grafana login form** — `admin` + the password from the Grafana secret
+
+### Get the initial Grafana admin password
+```bash
+kubectl --namespace monitoring get secret kube-prometheus-stack-grafana \
+  -o jsonpath="{.data.admin-password}" | base64 -d; echo
+```
+
+### Changing the Grafana admin password
+
+**Use the Grafana UI only.** Do not use `grafana cli admin reset-admin-password` — Grafana 13 enforces unified storage for all resources, and the CLI writes to the legacy SQLite path. The CLI reports success but the change has no effect.
+
+Password changes made through the UI are persisted in unified storage and survive pod restarts.
+
+---
+
+## Gotchas
+
+| Issue | Cause | Fix |
+|---|---|---|
+| `helmfile apply` fails on fresh cluster with "no matches for kind Alertmanager" | Prometheus Operator CRDs don't exist yet so the diff step can't validate | Run `helmfile -l name=prometheus-operator-crds sync` once first |
+| Grafana login form always returns 401 | Traefik forwards BasicAuth `Authorization` header to Grafana | `removeHeader: true` on the BasicAuth Middleware — already set |
+| Grafana sidecar containers crashloop with "Address already in use" | Both `sc-datasources` and `sc-dashboard` sidecars default to the same healthz port (9003) and share the pod network namespace | Set `HEALTHZ_PORT` to different values per sidecar — already set in values |
+| Two Grafana datasources both marked `isDefault` causes provisioning failure | loki-stack auto-creates a datasource ConfigMap with `isDefault: true`, conflicting with Prometheus | `loki.isDefault: false` in loki-stack values — already set |
+| `grafana cli admin reset-admin-password` reports success but login still fails | Grafana 13 unified storage: CLI writes to legacy SQLite, auth reads from unified storage | Change password via the Grafana UI instead |
