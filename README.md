@@ -7,12 +7,12 @@ k3s home cluster running on-prem. Traefik (built into k3s) handles ingress, Meta
 ## Architecture
 
 ```
-Internet → Cloudflare DNS → home router → 192.168.0.128 (MetalLB/Traefik)
-                                              │
-                              ┌───────────────┼───────────────┐
-                              │               │               │
-                         /hunter        /grafana       /rain-barrel
-                     (portfolio)       (Grafana)    (rain barrel app)
+Internet → Cloudflare DNS → home router → 192.168.0.128 (MetalLB/Traefik) ← LAN only (/etc/hosts)
+                                              │                                    │
+                              ┌───────────────┴───────┐                            │
+                              │                       │                            │
+              hunterandmarykate.org/hunter   hunterandmarykate.org/grafana   rain-barrel.hunterandmarykate.org
+                     (portfolio)                   (Grafana)                   (rain barrel app)
 ```
 
 | Component | Role |
@@ -140,6 +140,22 @@ kubectl --namespace monitoring get secret kube-prometheus-stack-grafana \
 **Use the Grafana UI only.** Do not use `grafana cli admin reset-admin-password` — Grafana 13 enforces unified storage for all resources, and the CLI writes to the legacy SQLite path. The CLI reports success but the change has no effect.
 
 Password changes made through the UI are persisted in unified storage and survive pod restarts.
+
+---
+
+## Rain barrel app
+
+URL: `http://rain-barrel.hunterandmarykate.org` (LAN only)
+
+The ingress lives in the `rain-barrel-automation-helm` chart and routes by **host**, not path. There is intentionally no Cloudflare DNS record for the subdomain — the app has no auth and controls the sprinklers, so it stays off the internet. To reach it, add this to `/etc/hosts` on each LAN machine:
+
+```
+192.168.0.128 rain-barrel.hunterandmarykate.org
+```
+
+Use `http://`, not `https://` — TLS is normally terminated at Cloudflare, so Traefik only has its self-signed default cert.
+
+> **Don't** add `hunterandmarykate.org` itself to `/etc/hosts`. That bypasses Cloudflare and the browser rejects Traefik's default cert for `/hunter` and `/grafana`.
 
 ---
 
