@@ -96,6 +96,35 @@ After this one-time step, regular `helmfile apply` works for all future deploys.
 helmfile apply
 ```
 
+### Chart versions are pinned
+
+Every remote chart in `helmfile.yaml` has a `version:`. Without it, `helmfile apply` silently pulls the latest chart — including major-version jumps. To upgrade, bump the pin deliberately and review `helmfile -l name=<release> diff` before applying.
+
+---
+
+## Monitoring storage
+
+Grafana, Prometheus and Loki all use `local-path` volumes, which live on whichever node the pod first lands on (`/var/lib/rancher/k3s/storage/` there) and are pinned to it. They survive pod restarts and reschedules, but **not** losing that node or its disk.
+
+`local-path` does not enforce the requested size, so retention settings are what actually bound disk use:
+
+| Component | Volume | Retention |
+|---|---|---|
+| Prometheus | 20Gi | `retention: 15d`, `retentionSize: 15GB` |
+| Loki | 10Gi | 30d via compactor (`retention_period: 720h`) |
+| Grafana | 1Gi | n/a (SQLite DB: UI-made dashboards, users, password changes) |
+
+### Changing Loki persistence settings
+
+StatefulSet `volumeClaimTemplates` are immutable, so `helmfile apply` fails if `loki.persistence` changes. Delete the StatefulSet first (this deletes the pod; the PVC is kept unless you delete it too):
+
+```bash
+kubectl -n monitoring delete statefulset loki-stack
+helmfile -l name=loki-stack apply
+```
+
+Prometheus doesn't need this — the operator recreates its StatefulSet itself.
+
 ---
 
 ## Grafana BasicAuth secret (manual, out of band)
@@ -168,3 +197,4 @@ Use `http://`, not `https://` — TLS is normally terminated at Cloudflare, so T
 | Grafana sidecar containers crashloop with "Address already in use" | Both `sc-datasources` and `sc-dashboard` sidecars default to the same healthz port (9003) and share the pod network namespace | Set `HEALTHZ_PORT` to different values per sidecar — already set in values |
 | Two Grafana datasources both marked `isDefault` causes provisioning failure | loki-stack auto-creates a datasource ConfigMap with `isDefault: true`, conflicting with Prometheus | `loki.isDefault: false` in loki-stack values — already set |
 | `grafana cli admin reset-admin-password` reports success but login still fails | Grafana 13 unified storage: CLI writes to legacy SQLite, auth reads from unified storage | Change password via the Grafana UI instead |
+| Grafana's Loki datasource "Test" shows "Unable to connect with Loki", but log queries work | Grafana 13's health check sends `vector(1)+vector(1)`, which Loki 2.6.1 (loki-stack) can't parse | Cosmetic; fixed by migrating off the deprecated `loki-stack` chart to `grafana/loki` |

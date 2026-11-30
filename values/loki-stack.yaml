@@ -2,6 +2,16 @@ loki:
   isDefault: false
   service:
     type: ClusterIP
+  # local-path doesn't enforce size, so the compactor retention below is what bounds disk use
+  persistence:
+    enabled: true
+    storageClassName: local-path
+    size: 10Gi
+  config:
+    compactor:
+      retention_enabled: true
+    limits_config:
+      retention_period: 720h # 30d
 
 promtail:
   enabled: true

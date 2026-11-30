@@ -33,6 +33,17 @@ prometheus:
   prometheusSpec:
     # Pick up ServiceMonitors from all namespaces, not just this release's
     serviceMonitorSelectorNilUsesHelmValues: false
+    # local-path doesn't enforce size, so retentionSize is what bounds disk use
+    retention: 15d
+    retentionSize: 15GB
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: local-path
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 20Gi
 
 alertmanager:
   service:

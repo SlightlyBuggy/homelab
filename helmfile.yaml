@@ -25,11 +25,13 @@ releases:
   #   helmfile apply   # works from here on, including future re-runs
   - name: prometheus-operator-crds
     chart: prometheus-community/prometheus-operator-crds
+    version: 29.0.0
     namespace: monitoring
     createNamespace: true
 
   - name: kube-prometheus-stack
     chart: prometheus-community/kube-prometheus-stack
+    version: 92.16.1
     namespace: monitoring
     needs:
       - monitoring/prometheus-operator-crds
@@ -38,6 +40,7 @@ releases:
 
   - name: loki-stack
     chart: grafana/loki-stack
+    version: 2.10.3
     namespace: monitoring
     needs:
       - monitoring/prometheus-operator-crds
