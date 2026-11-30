@@ -2,6 +2,9 @@
 # Chart defaults live in ../personalSite/helm/hunter/values.yaml.
 # Only add values here that differ from those defaults.
 
+# HA: survive a node loss without waiting for pod eviction
+replicaCount: 2
+
 # Example: pin a specific image tag for prod
 # image:
 #   tag: "1.2.3"

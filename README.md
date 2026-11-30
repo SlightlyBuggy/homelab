@@ -17,7 +17,8 @@ Internet → Cloudflare DNS → home router → 192.168.0.128 (MetalLB/Traefik) 
 
 | Component | Role |
 |---|---|
-| k3s | Kubernetes distribution (includes Traefik + local-path provisioner) |
+| k3s | Kubernetes distribution (includes Traefik + local-path provisioner). 3 server nodes, embedded etcd |
+| kube-vip | Floating IP `192.168.0.131` for the Kubernetes API, so kubeconfigs don't depend on one node |
 | MetalLB | Assigns `192.168.0.128` to the Traefik LoadBalancer Service |
 | Traefik | Ingress controller — routes by host + path |
 | kube-prometheus-stack | Prometheus + Grafana + Alertmanager + exporters |
@@ -34,6 +35,17 @@ Internet → Cloudflare DNS → home router → 192.168.0.128 (MetalLB/Traefik) 
 
 The full MetalLB address pool is `192.168.0.128/26` (`.128`–`.191`). The entire range should be outside DHCP.
 
+Static IPs in use:
+
+| IP | Used by |
+|---|---|
+| `192.168.0.128` | Traefik (MetalLB) |
+| `192.168.0.129` | `rba-db-service` (MetalLB) |
+| `192.168.0.130` | `mqtt-service` (MetalLB) |
+| `192.168.0.131` | Kubernetes API floating IP (kube-vip — not MetalLB; `autoAssign: false` keeps MetalLB off it) |
+
+> **Known issue:** `k3s1` (`.169`) and `k3s2` (`.171`) currently get DHCP leases *inside* the pool range, so the router's DHCP range does overlap it. Nothing collides today because MetalLB only hands out explicitly requested IPs, but the router's DHCP range should be shrunk (or the nodes given reservations) to match the rule above.
+
 ### 2. Port forward to the MetalLB IP
 
 Forward **both** ports to `192.168.0.128`:
@@ -42,6 +54,98 @@ Forward **both** ports to `192.168.0.128`:
 |---|---|---|
 | 80 | 80 | TCP |
 | 443 | 443 | TCP |
+
+---
+
+## Nodes (one-time, manual)
+
+| Node | IP | Interface | OS |
+|---|---|---|---|
+| k3s1 | 192.168.0.169 | `wlp1s0` (Wi-Fi) | Debian 12 |
+| k3s2 | 192.168.0.171 | `wlo2` (Wi-Fi) | Debian 12 |
+| k3s3 | 192.168.0.240 | `wlo2` (Wi-Fi) | Debian 13 |
+
+All three are k3s **servers** (control plane + etcd). Every node has an unplugged `eno1`; wiring them is the single biggest reliability improvement left — Wi-Fi drops remove the default route and k3s crash-loops (`no default routes found`) until it's back.
+
+### k3s config
+
+Each node's `/etc/rancher/k3s/config.yaml` must contain (in addition to its existing `disable: [servicelb]` / `server:` lines):
+
+```yaml
+tls-san:
+  - 192.168.0.131                                # kube-vip floating API IP
+kube-apiserver-arg:
+  - default-not-ready-toleration-seconds=60      # evict pods from a dead node after 60s, not 300s
+  - default-unreachable-toleration-seconds=60
+```
+
+Apply with `sudo systemctl restart k3s`, **one node at a time**, waiting for `Ready` between nodes. Pods keep running across a k3s restart. The toleration defaults only apply to pods created afterwards — `kubectl rollout restart` deployments to pick them up.
+
+Also on every node:
+
+- Wi-Fi power save off: `/etc/NetworkManager/conf.d/wifi-powersave-off.conf` with `[connection]` / `wifi.powersave = 2`
+- `hunter` in the `systemd-journal` group (read-only log access for debugging)
+
+### Firewall (k3s3 only)
+
+k3s3 runs UFW (the others have no firewall). It must allow the LAN and the k3s pod/service networks, or the API (6443), MetalLB memberlist (7946) and node-exporter (9100) are unreachable from other nodes:
+
+```bash
+sudo ufw allow from 192.168.0.0/16 comment 'LAN + cluster nodes'
+sudo ufw allow from 10.42.0.0/16 comment 'k3s pod network'
+sudo ufw allow from 10.43.0.0/16 comment 'k3s service network'
+```
+
+### kubeconfig
+
+Point clients at the floating IP, not a node:
+
+```bash
+kubectl config set-cluster default --server=https://192.168.0.131:6443
+```
+
+---
+
+## High availability
+
+Losing any one node is survivable without intervention. Measured by unplugging the busiest node (DB primary, active CNPG operator, kube-vip leader):
+
+| What | Recovery |
+|---|---|
+| Kubernetes API via `192.168.0.131` | ~20s (kube-vip moves the IP) |
+| CNPG operator | ~20s (standby takes the leader lease) |
+| Postgres primary | ~90s (promoted ~15s after the node is marked `NotReady`) |
+| Portfolio (`/hunter`) | Intermittent errors for ~75s, never fully down (2 replicas) |
+| Rain barrel | ~2.5 min (single Django replica waits for detection + 60s eviction) |
+| Grafana / Alertmanager / Prometheus / Loki | Down until their node returns — `local-path` volumes are pinned to one node |
+
+Most of what's left is node-failure detection (~40–75s before `NotReady`). Lowering kube-controller-manager's `node-monitor-grace-period` would shrink it, but don't do that while the nodes are on Wi-Fi.
+
+### What keeps it HA
+
+| Piece | Where it's configured |
+|---|---|
+| etcd quorum (3 members) | k3s; check with `kubectl get --raw '/readyz?verbose' \| grep etcd` |
+| API floating IP | `manifests/kube-vip.yaml` + `tls-san` on each node |
+| Traefik 2 replicas, anti-affinity, PDB | `manifests/traefik-config.yaml` |
+| Portfolio 2 replicas, spread across nodes | `values/hunter-portfolio.yaml` + chart `topologySpreadConstraints` |
+| Postgres instances on separate nodes | `podAntiAffinityType: required` in the rain-barrel chart |
+| 60s pod eviction | `kube-apiserver-arg` on each node (above) |
+| **CNPG operator 2 replicas, spread** | **`kubectl` only — not in any repo** (see below) |
+| **CoreDNS 2 replicas** | **`kubectl` only — not in any repo** (see below) |
+
+### Settings applied with kubectl (not in this repo)
+
+These live only in the cluster. Re-apply them after reinstalling CNPG or rebuilding the cluster:
+
+```bash
+# CNPG operator (installed from the upstream manifest, not helm). Already runs --leader-elect.
+kubectl -n cnpg-system patch deploy cnpg-controller-manager --type=merge -p '{"spec":{"replicas":2,"template":{"spec":{"topologySpreadConstraints":[{"maxSkew":1,"topologyKey":"kubernetes.io/hostname","whenUnsatisfiable":"DoNotSchedule","labelSelector":{"matchLabels":{"app.kubernetes.io/name":"cloudnative-pg"}}}]}}}}'
+
+# CoreDNS (k3s-managed manifest has no replicas field, so this survives k3s restarts;
+# it already spreads across nodes)
+kubectl -n kube-system scale deploy coredns --replicas=2
+```
 
 ---
 
@@ -221,6 +325,9 @@ Use `http://`, not `https://` — TLS is normally terminated at Cloudflare, so T
 | Issue | Cause | Fix |
 |---|---|---|
 | `helmfile apply` fails on fresh cluster with "no matches for kind Alertmanager" | Prometheus Operator CRDs don't exist yet so the diff step can't validate | Run `helmfile -l name=prometheus-operator-crds sync` once first |
+| A node's API (6443) or MetalLB memberlist (7946) times out from other nodes, but works locally | UFW on that node (k3s3 runs it) blocks cluster traffic | Allow `192.168.0.0/16`, `10.42.0.0/16`, `10.43.0.0/16` — see Nodes → Firewall |
+| k3s on a node crash-loops with `no default routes found in /proc/net/route` | Wi-Fi dropped and took the default route with it; often all nodes at once around 2am (router-side) | Recovers on its own when Wi-Fi returns; long-term fix is wiring the nodes |
+| A rejoining server loops on `etcd cluster join failed: duplicate node name found` | Its old etcd member is still registered (e.g. the Node object was deleted but the member wasn't) | On a healthy server: `etcdctl member list`, then `member remove <id>` for only the stale member |
 | Traefik loses `192.168.0.128` after `kubectl apply -f manifests/` | A `metallb.universe.tf/address-pool` annotation naming a pool that doesn't exist (the only pool is `ip-pool`) | Don't set `address-pool`; `loadBalancerIPs` alone is enough — already removed |
 | Grafana login form always returns 401 | Traefik forwards BasicAuth `Authorization` header to Grafana | `removeHeader: true` on the BasicAuth Middleware — already set |
 | Grafana sidecar containers crashloop with "Address already in use" | Both `sc-datasources` and `sc-dashboard` sidecars default to the same healthz port (9003) and share the pod network namespace | Set `HEALTHZ_PORT` to different values per sidecar — already set in values |
