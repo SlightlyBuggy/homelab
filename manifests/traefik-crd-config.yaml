@@ -1,0 +1,11 @@
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik-crd
+  namespace: kube-system
+spec:
+  # The CRD chart has no values. This exists only so a change here re-runs the
+  # k3s helm-install-traefik-crd job; bump it before upgrading Traefik so the
+  # CRDs are updated ahead of the controller.
+  valuesContent: |-
+    crdRevision: "40.1.3"

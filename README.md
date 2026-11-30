@@ -102,6 +102,34 @@ Every remote chart in `helmfile.yaml` has a `version:`. Without it, `helmfile ap
 
 ---
 
+## Traefik
+
+Traefik is k3s's bundled chart, not a helmfile release. We only customize it through `HelmChartConfig` objects in `manifests/`:
+
+| File | Purpose |
+|---|---|
+| `traefik-config.yaml` | Pinned LB IP, 2 replicas with required anti-affinity across nodes, PDB `minAvailable: 1` |
+| `traefik-crd-config.yaml` | No real values — exists only to trigger CRD upgrades (see below) |
+
+**Any change to a `HelmChartConfig` re-runs k3s's `helm-install-*` job against the chart version bundled with the running k3s**, not the version currently deployed. After a k3s upgrade, editing `traefik-config.yaml` for an unrelated reason (e.g. replicas) will also upgrade Traefik — possibly a major version. Check first:
+
+```bash
+helm -n kube-system history traefik | tail -1                          # deployed chart
+kubectl -n kube-system get helmchart traefik -o jsonpath='{.spec.chart}'   # chart k3s will install
+```
+
+### Upgrading Traefik
+
+The CRD chart must be upgraded before the controller, and k3s only re-runs its job when `traefik-crd`'s config changes:
+
+1. Bump `crdRevision` in `manifests/traefik-crd-config.yaml` to the new chart version and `kubectl apply` it. Confirm with `helm -n kube-system history traefik-crd`.
+2. Apply `manifests/traefik-config.yaml` (any change triggers the controller upgrade). Confirm with `helm -n kube-system history traefik` and `kubectl -n kube-system rollout status deploy/traefik`.
+3. Check `/hunter/`, `/grafana/` (expect 401 BasicAuth) and rain-barrel.
+
+With 2 replicas and the PDB, the rollout costs at most a request or two while the old pod drains.
+
+---
+
 ## Monitoring storage
 
 Grafana, Prometheus and Loki all use `local-path` volumes, which live on whichever node the pod first lands on (`/var/lib/rancher/k3s/storage/` there) and are pinned to it. They survive pod restarts and reschedules, but **not** losing that node or its disk.
@@ -193,6 +221,7 @@ Use `http://`, not `https://` — TLS is normally terminated at Cloudflare, so T
 | Issue | Cause | Fix |
 |---|---|---|
 | `helmfile apply` fails on fresh cluster with "no matches for kind Alertmanager" | Prometheus Operator CRDs don't exist yet so the diff step can't validate | Run `helmfile -l name=prometheus-operator-crds sync` once first |
+| Traefik loses `192.168.0.128` after `kubectl apply -f manifests/` | A `metallb.universe.tf/address-pool` annotation naming a pool that doesn't exist (the only pool is `ip-pool`) | Don't set `address-pool`; `loadBalancerIPs` alone is enough — already removed |
 | Grafana login form always returns 401 | Traefik forwards BasicAuth `Authorization` header to Grafana | `removeHeader: true` on the BasicAuth Middleware — already set |
 | Grafana sidecar containers crashloop with "Address already in use" | Both `sc-datasources` and `sc-dashboard` sidecars default to the same healthz port (9003) and share the pod network namespace | Set `HEALTHZ_PORT` to different values per sidecar — already set in values |
 | Two Grafana datasources both marked `isDefault` causes provisioning failure | loki-stack auto-creates a datasource ConfigMap with `isDefault: true`, conflicting with Prometheus | `loki.isDefault: false` in loki-stack values — already set |
