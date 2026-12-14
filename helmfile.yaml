@@ -17,6 +17,12 @@ releases:
     values:
       - values/hunter-portfolio.yaml
 
+  # Public roughness map at /randosense. Needs the randosense-r2-read Secret first
+  # (see ../randoSense/deploy/README.md).
+  - name: randosense-map
+    chart: ../randoSense/deploy/helm/randosense-map
+    namespace: default
+
   # On a fresh cluster, CRDs must be seeded before helmfile apply will work,
   # because the diff step validates against the live API and fails if CRD kinds
   # (Alertmanager, Prometheus, ServiceMonitor, etc.) don't exist yet.
