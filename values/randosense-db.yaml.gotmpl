@@ -1,0 +1,4 @@
+# The R2 endpoint contains the Cloudflare account ID, so it comes from the environment at sync
+# time instead of this public repo: export RANDOSENSE_R2_ENDPOINT=https://<account id>.r2.cloudflarestorage.com
+backup:
+  endpointURL: {{ requiredEnv "RANDOSENSE_R2_ENDPOINT" | quote }}
