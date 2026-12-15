@@ -1,4 +1,4 @@
-.PHONY: sync diff apply-manifests sync-portfolio sync-rain-barrel sync-randosense sync-randosense-db sync-randosense-garage
+.PHONY: sync diff apply-manifests sync-portfolio sync-rain-barrel sync-randosense sync-randosense-db sync-randosense-garage sync-randosense-pipeline
 
 apply-manifests:
 	kubectl apply -f manifests/
@@ -23,3 +23,6 @@ sync-randosense-db:
 
 sync-randosense-garage:
 	helmfile sync -l name=randosense-garage
+
+sync-randosense-pipeline:
+	helmfile sync -l name=randosense-pipeline
