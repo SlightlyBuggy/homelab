@@ -40,6 +40,14 @@ releases:
     namespace: default
     installed: true
 
+  # randoSense contributor page at /randosense/contribute (ride uploads). Needs its own Cloudflare
+  # Access app and the randosense-contribute-access, randosense-contributor-db and
+  # randosense-contrib-upload-r2 Secrets first (see ../randoSense/deploy/README.md).
+  - name: randosense-contribute
+    chart: ../randoSense/deploy/helm/randosense-contribute
+    namespace: default
+    installed: true
+
   # randoSense pipeline jobs: Garmin Connect sync into the private bronze bucket every 30 minutes.
   # Needs the randosense-garmin and randosense-bronze-r2 Secrets first (see
   # ../randoSense/deploy/README.md).
